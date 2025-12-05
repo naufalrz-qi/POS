@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Monitoring - Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <style>
+      /* Small overrides for this template */
+      .card-metric { min-height:110px; }
+      .metric-value { font-size:1.4rem; font-weight:700; }
+      .metric-label { color:#6c6f74; }
+    </style>
+</head>
+<body class="dashboard-bg">
+<nav class="navbar navbar-dark bg-dark">
+  <div class="container-fluid px-4">
+    <a class="navbar-brand fw-bold" href="#">📊 Monitoring Dashboard</a>
+    <div class="d-flex">
+      <a class="btn btn-outline-light btn-sm me-2" href="/">Change Connection</a>
+      <a class="btn btn-outline-light btn-sm" href="/logout">Logout</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container dashboard-container mt-4">
+  <div class="row g-3">
+    <div class="col-md-4">
+      <div class="card p-3 card-metric shadow-sm">
+        <div class="metric-label">Total Penjualan</div>
+        <div class="metric-value">Rp {{ "{:,.0f}".format(total_penjualan) }}</div>
+        <small class="text-muted">Total semua periode</small>
+      </div>
+    </div>
+
+    <div class="col-md-4">
+      <div class="card p-3 card-metric shadow-sm">
+        <div class="metric-label">Jumlah Nota</div>
+        <div class="metric-value">{{ jumlah_nota }}</div>
+        <small class="text-muted">Total nota unik</small>
+      </div>
+    </div>
+
+    <div class="col-md-4">
+      <div class="card p-3 card-metric shadow-sm">
+        <div class="metric-label">Tahun</div>
+        <div class="metric-value">{{ selected_year }}</div>
+        <small class="text-muted">Data periode tahunan</small>
+      </div>
+    </div>
+  </div>
+
+  <div class="row mt-3">
+    <div class="col-12">
+      <form class="d-flex align-items-center" method="get" action="/dashboard">
+        <label class="me-2">Pilih Tahun:</label>
+        <select name="year" class="form-select form-select-sm w-auto me-2" onchange="this.form.submit()">
+          {% for y in available_years %}
+            <option value="{{ y }}" {% if y == selected_year %}selected{% endif %}>{{ y }}</option>
+          {% endfor %}
+        </select>
+        <noscript><button class="btn btn-sm btn-primary">Tampilkan</button></noscript>
+      </form>
+    </div>
+  </div>
+
+  <div class="row mt-4">
+    <div class="col-lg-8">
+      <div class="card interactive shadow-sm p-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h6 class="mb-0">Penjualan per bulan (Tahun {{ selected_year }})</h6>
+          <small id="chart-status" class="text-muted">Memuat data...</small>
+        </div>
+        <canvas id="salesChart" height="120"></canvas>
+      </div>
+    </div>
+
+    <div class="col-lg-4">
+      <div class="row g-2">
+        <div class="col-12">
+          <div class="card shadow-sm p-3">
+            <h6>Top 10 Divisi</h6>
+            <div class="table-responsive" style="max-height:250px;overflow-y:auto">
+              <table class="table table-sm mb-0">
+                <thead><tr><th>Divisi</th><th class="text-end">Total</th></tr></thead>
+                <tbody>
+                  {% for row in df_divisi %}
+                    <tr>
+                      <td><small>{{ row['Divisi'] }}</small></td>
+                      <td class="text-end"><small>Rp {{ "{:,.0f}".format(row['Total']) }}</small></td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="col-12">
+          <div class="card shadow-sm p-3">
+            <h6>Top 10 Customer</h6>
+            <div class="table-responsive" style="max-height:250px;overflow-y:auto">
+              <table class="table table-sm mb-0">
+                <thead><tr><th>Customer</th><th class="text-end">Total</th></tr></thead>
+                <tbody>
+                  {% for row in df_customers %}
+                    <tr>
+                      <td><small>{{ row['Customer'] }}</small></td>
+                      <td class="text-end"><small>Rp {{ "{:,.0f}".format(row['Total']) }}</small></td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- scripts -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script>
+  // Lazy-load chart data via API (per selected year) then aggregate to months
+  (function(){
+    fetch('/api/sales_trend?year={{ selected_year }}')
+      .then(r => r.json())
+      .then(payload => {
+        if (payload.error) throw new Error(payload.error || 'API error');
+        document.getElementById('chart-status').textContent = 'Di-load';
+
+        // payload.labels expected as array of 'YYYY-MM-DD' and payload.data as same-length numbers
+        const labels = payload.labels || [];
+        const data = payload.data || [];
+
+        // aggregate to months (YYYY-MM)
+        const monthMap = {};
+        for (let i = 0; i < labels.length && i < data.length; i++) {
+          const d = labels[i];
+          const val = Number(data[i]) || 0;
+          const dt = new Date(d);
+          if (isNaN(dt)) continue;
+          const key = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+          monthMap[key] = (monthMap[key] || 0) + val;
+        }
+
+        // ensure all months of the year present (Jan..Dec)
+        const year = Number({{ selected_year|tojson }});
+        const monthLabels = [];
+        const monthData = [];
+        const monthNames = new Intl.DateTimeFormat(undefined, { month: 'short' });
+        for (let m = 0; m < 12; m++) {
+          const key = year + '-' + String(m + 1).padStart(2, '0');
+          const tmpDate = new Date(year, m, 1);
+          monthLabels.push(monthNames.format(tmpDate));
+          monthData.push(monthMap[key] || 0);
+        }
+
+        const ctx = document.getElementById('salesChart').getContext('2d');
+        new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: monthLabels,
+            datasets: [{
+              label: 'Nominal (Rp)',
+              data: monthData,
+              backgroundColor: 'rgba(13, 110, 253, 0.7)'
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: true,
+            scales: {
+              y: {
+                beginAtZero: true,
+                ticks: { callback: function(val) { return 'Rp ' + new Intl.NumberFormat().format(val); } }
+              }
+            },
+            plugins: {
+              tooltip: {
+                callbacks: { label: function(ctx) { return 'Rp ' + new Intl.NumberFormat().format(ctx.parsed.y); } }
+              }
+            }
+          }
+        });
+      })
+      .catch(err => {
+        console.error('Chart load error:', err);
+        document.getElementById('chart-status').textContent = 'Gagal memuat';
+      });
+  })();
+</script>
+</body>
+</html>
